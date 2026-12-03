@@ -1,0 +1,366 @@
+{
+  "name": "Business Intelligence Report Generator",
+  "nodes": [
+    {
+      "parameters": {
+        "triggerTimes": {
+          "item": [
+            {
+              "hour": 9,
+              "minute": 0
+            }
+          ]
+        }
+      },
+      "id": "weekly-trigger-node",
+      "name": "Weekly Report Trigger",
+      "type": "n8n-nodes-base.cron",
+      "typeVersion": 1,
+      "position": [250, 300]
+    },
+    {
+      "parameters": {
+        "url": "https://analyticsreporting.googleapis.com/v4/reports:batchGet",
+        "method": "POST",
+        "authentication": "none",
+        "headerParameters": {
+          "parameter": [
+            {
+              "name": "Authorization",
+              "value": "Bearer YOUR_GA_ACCESS_TOKEN_HERE"
+            }
+          ]
+        },
+        "bodyParameters": {
+          "parameter": [
+            {
+              "name": "reportRequests",
+              "value": "[{'viewId':'YOUR_GA_VIEW_ID_HERE','dateRanges':[{'startDate':'7daysAgo','endDate':'yesterday'}],'metrics':[{'expression':'ga:sessions'},{'expression':'ga:users'},{'expression':'ga:pageviews'},{'expression':'ga:bounceRate'},{'expression':'ga:avgSessionDuration'},{'expression':'ga:goalCompletionsAll'}],'dimensions':[{'name':'ga:date'},{'name':'ga:channelGrouping'},{'name':'ga:deviceCategory'}]}]"
+            }
+          ]
+        }
+      },
+      "id": "google-analytics-node",
+      "name": "Fetch Google Analytics",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 1,
+      "position": [450, 200]
+    },
+    {
+      "parameters": {
+        "url": "https://api.salesforce.com/services/data/v58.0/query",
+        "method": "GET",
+        "authentication": "none",
+        "headerParameters": {
+          "parameter": [
+            {
+              "name": "Authorization",
+              "value": "Bearer YOUR_SALESFORCE_ACCESS_TOKEN_HERE"
+            }
+          ]
+        },
+        "queryParameters": {
+          "parameter": [
+            {
+              "name": "q",
+              "value": "SELECT Id, Name, Amount, StageName, Probability, CloseDate, LeadSource, Type FROM Opportunity WHERE CloseDate >= LAST_N_DAYS:7 AND CloseDate <= TODAY"
+            }
+          ]
+        }
+      },
+      "id": "salesforce-data-node",
+      "name": "Fetch Salesforce Data",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 1,
+      "position": [450, 300]
+    },
+    {
+      "parameters": {
+        "url": "https://api.hubapi.com/crm/v3/objects/deals/search",
+        "method": "POST",
+        "authentication": "none",
+        "headerParameters": {
+          "parameter": [
+            {
+              "name": "Authorization",
+              "value": "Bearer YOUR_HUBSPOT_API_KEY_HERE"
+            }
+          ]
+        },
+        "bodyParameters": {
+          "parameter": [
+            {
+              "name": "filterGroups",
+              "value": "[{'filters':[{'propertyName':'closedate','operator':'GT','value':'{{ new Date(Date.now() - 7 * 24 * 60 * 60 * 1000).toISOString() }}'}]}]"
+            },
+            {
+              "name": "properties",
+              "value": "dealname,amount,dealstage,closedate,createdate,hs_object_id"
+            }
+          ]
+        }
+      },
+      "id": "hubspot-deals-node",
+      "name": "Fetch HubSpot Deals",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 1,
+      "position": [450, 400]
+    },
+    {
+      "parameters": {
+        "url": "https://api.stripe.com/v1/charges",
+        "method": "GET",
+        "authentication": "none",
+        "headerParameters": {
+          "parameter": [
+            {
+              "name": "Authorization",
+              "value": "Bearer YOUR_STRIPE_SECRET_KEY_HERE"
+            }
+          ]
+        },
+        "queryParameters": {
+          "parameter": [
+            {
+              "name": "created[gte]",
+              "value": "{{ Math.floor(Date.now() / 1000) - 7 * 24 * 60 * 60 }}"
+            },
+            {
+              "name": "limit",
+              "value": "100"
+            }
+          ]
+        }
+      },
+      "id": "stripe-revenue-node",
+      "name": "Fetch Revenue Data",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 1,
+      "position": [450, 500]
+    },
+    {
+      "parameters": {
+        "jsCode": "const gaData = items[0].json.reports[0].data.rows || [];\nconst salesforceData = items[1].json.records || [];\nconst hubspotData = items[2].json.results || [];\nconst stripeData = items[3].json.data || [];\n\n// Process Google Analytics data\nconst websiteMetrics = {\n  totalSessions: 0,\n  totalUsers: 0,\n  totalPageviews: 0,\n  avgBounceRate: 0,\n  avgSessionDuration: 0,\n  conversions: 0,\n  channelPerformance: {},\n  deviceBreakdown: {},\n  dailyTrends: []\n};\n\ngaData.forEach(row => {\n  const sessions = parseInt(row.metrics[0].values[0]) || 0;\n  const users = parseInt(row.metrics[0].values[1]) || 0;\n  const pageviews = parseInt(row.metrics[0].values[2]) || 0;\n  const bounceRate = parseFloat(row.metrics[0].values[3]) || 0;\n  const sessionDuration = parseFloat(row.metrics[0].values[4]) || 0;\n  const conversions = parseInt(row.metrics[0].values[5]) || 0;\n\n  websiteMetrics.totalSessions += sessions;\n  websiteMetrics.totalUsers += users;\n  websiteMetrics.totalPageviews += pageviews;\n  websiteMetrics.conversions += conversions;\n\n  // Channel performance\n  const channel = row.dimensions[1];\n  if (!websiteMetrics.channelPerformance[channel]) {\n    websiteMetrics.channelPerformance[channel] = { sessions: 0, conversions: 0 };\n  }\n  websiteMetrics.channelPerformance[channel].sessions += sessions;\n  websiteMetrics.channelPerformance[channel].conversions += conversions;\n\n  // Device breakdown\n  const device = row.dimensions[2];\n  if (!websiteMetrics.deviceBreakdown[device]) {\n    websiteMetrics.deviceBreakdown[device] = { sessions: 0, users: 0 };\n  }\n  websiteMetrics.deviceBreakdown[device].sessions += sessions;\n  websiteMetrics.deviceBreakdown[device].users += users;\n});\n\n// Calculate averages\nwebsiteMetrics.avgBounceRate = websiteMetrics.totalSessions > 0 ? (websiteMetrics.avgBounceRate / websiteMetrics.totalSessions) : 0;\nwebsiteMetrics.avgSessionDuration = websiteMetrics.totalSessions > 0 ? (websiteMetrics.avgSessionDuration / websiteMetrics.totalSessions) : 0;\n\nreturn [{\n  json: {\n    websiteMetrics,\n    salesforceCount: salesforceData.length,\n    hubspotCount: hubspotData.length,\n    stripeCount: stripeData.length,\n    reportDate: new Date().toISOString()\n  }\n}];"
+      },
+      "id": "data-processor-node",
+      "name": "Process Business Data",
+      "type": "n8n-nodes-base.function",
+      "typeVersion": 1,
+      "position": [650, 350]
+    },
+    {
+      "parameters": {
+        "url": "https://api.openai.com/v1/chat/completions",
+        "method": "POST",
+        "authentication": "none",
+        "headerParameters": {
+          "parameter": [
+            {
+              "name": "Authorization",
+              "value": "Bearer YOUR_OPENAI_API_KEY_HERE"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ model: 'gpt-4', messages: [ { role: 'system', content: 'You are a business intelligence analyst. Analyze the provided business data and create a comprehensive executive summary including: 1. Key performance indicators (KPIs) 2. Week-over-week trends 3. Revenue insights 4. Sales pipeline analysis 5. Website performance insights 6. Recommendations for improvement 7. Risk factors 8. Growth opportunities. Make it executive-friendly with clear insights and actionable recommendations.' }, { role: 'user', content: JSON.stringify($json) } ], temperature: 0.3, max_tokens: 1500 }) }}"
+      },
+      "id": "ai-analysis-bi-node",
+      "name": "AI Business Analysis",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 1,
+      "position": [850, 350]
+    },
+    {
+      "parameters": {
+        "url": "https://api.openai.com/v1/chat/completions",
+        "method": "POST",
+        "authentication": "none",
+        "headerParameters": {
+          "parameter": [
+            {
+              "name": "Authorization",
+              "value": "Bearer YOUR_OPENAI_API_KEY_HERE"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ model: 'gpt-4', messages: [ { role: 'system', content: 'You are a data visualization expert. Based on the business data, create a detailed plan for dashboard visualizations including: 1. Chart types for each metric 2. Color schemes 3. Key metrics to highlight 4. Interactive elements 5. Drill-down capabilities 6. Mobile responsiveness 7. Real-time vs historical views. Provide specific chart configurations and layout suggestions.' }, { role: 'user', content: JSON.stringify($json) } ], temperature: 0.5 }) }}"
+      },
+      "id": "dashboard-design-node",
+      "name": "Design Dashboard Layout",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 1,
+      "position": [1050, 200]
+    },
+    {
+      "parameters": {
+        "url": "https://api.tableau.com/api/3.19/sites/YOUR_TABLEAU_SITE_ID_HERE/workbooks",
+        "method": "POST",
+        "authentication": "none",
+        "headerParameters": {
+          "parameter": [
+            {
+              "name": "X-Tableau-Auth",
+              "value": "YOUR_TABLEAU_TOKEN_HERE"
+            }
+          ]
+        },
+        "bodyParameters": {
+          "parameter": [
+            {
+              "name": "workbook",
+              "value": "{'name':'Weekly Business Intelligence Report','project':{'id':'YOUR_TABLEAU_PROJECT_ID_HERE'}}"
+            }
+          ]
+        }
+      },
+      "id": "tableau-workbook-node",
+      "name": "Create Tableau Workbook",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 1,
+      "position": [1050, 300]
+    },
+    {
+      "parameters": {
+        "url": "https://api.powerbi.com/v1.0/myorg/datasets",
+        "method": "POST",
+        "authentication": "none",
+        "headerParameters": {
+          "parameter": [
+            {
+              "name": "Authorization",
+              "value": "Bearer YOUR_POWERBI_ACCESS_TOKEN_HERE"
+            }
+          ]
+        },
+        "bodyParameters": {
+          "parameter": [
+            {
+              "name": "name",
+              "value": "Weekly Business Intelligence Dataset"
+            }
+          ]
+        }
+      },
+      "id": "powerbi-dataset-node",
+      "name": "Push to Power BI",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 1,
+      "position": [1050, 400]
+    }
+  ],
+  "connections": {
+    "weekly-trigger-node": {
+      "main": [
+        [
+          {
+            "node": "google-analytics-node",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "salesforce-data-node",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "hubspot-deals-node",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "stripe-revenue-node",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "google-analytics-node": {
+      "main": [
+        [
+          {
+            "node": "data-processor-node",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "salesforce-data-node": {
+      "main": [
+        [
+          {
+            "node": "data-processor-node",
+            "type": "main",
+            "index": 1
+          }
+        ]
+      ]
+    },
+    "hubspot-deals-node": {
+      "main": [
+        [
+          {
+            "node": "data-processor-node",
+            "type": "main",
+            "index": 2
+          }
+        ]
+      ]
+    },
+    "stripe-revenue-node": {
+      "main": [
+        [
+          {
+            "node": "data-processor-node",
+            "type": "main",
+            "index": 3
+          }
+        ]
+      ]
+    },
+    "data-processor-node": {
+      "main": [
+        [
+          {
+            "node": "ai-analysis-bi-node",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "dashboard-design-node",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "ai-analysis-bi-node": {
+      "main": [
+        [
+          {
+            "node": "tableau-workbook-node",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "powerbi-dataset-node",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  }
+}
